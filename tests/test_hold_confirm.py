@@ -250,6 +250,81 @@ async def test_hold_con_link_no_activo_da_410(ctx: dict, sql: str, reason: str) 
     assert resp.json()["reasonCode"] == reason
 
 
+async def test_hold_devuelve_segundos_restantes(ctx: dict) -> None:
+    resp = await hold(ctx, local(next_monday(), 8))
+    assert resp.status_code == 201
+    assert 4 * 60 < resp.json()["holdRemainingSeconds"] <= 5 * 60  # HOLD_TTL=5
+
+
+async def test_segundos_del_hold_no_pasan_del_link(ctx: dict) -> None:
+    await set_session(ctx, "expires_at = now() + interval '2 minutes'")
+    body = (await hold(ctx, local(next_monday(), 8))).json()
+    assert 60 < body["holdRemainingSeconds"] <= 120
+    booking = (await get_booking(ctx)).json()
+    assert body["holdRemainingSeconds"] - booking["remainingSeconds"] in (0, 1)  # mismo vencimiento
+
+
+# ---------- GET /v1/public/booking: hold actual ----------
+
+
+async def get_booking(ctx: dict):
+    return await ctx["api"].get("/v1/public/booking", headers=bearer(ctx["token"]))
+
+
+async def test_booking_sin_hold_trae_hold_null(ctx: dict) -> None:
+    assert (await get_booking(ctx)).json()["hold"] is None
+
+
+async def test_booking_trae_el_hold_actual_para_recuperarlo_al_recargar(ctx: dict) -> None:
+    start = local(next_monday(), 8)
+    created = (await hold(ctx, start)).json()
+    body = (await get_booking(ctx)).json()
+    h = body["hold"]
+    assert set(h) == {
+        "professionalId",
+        "professionalName",
+        "siteName",
+        "start",
+        "end",
+        "holdExpiresAt",
+        "holdRemainingSeconds",
+    }
+    assert (h["professionalId"], h["professionalName"], h["siteName"]) == (
+        1,
+        "Dra. Ana Gómez",
+        "Sede Principal",
+    )
+    assert datetime.fromisoformat(h["start"]) == start
+    assert datetime.fromisoformat(h["end"]) == start + timedelta(minutes=20)
+    assert h["start"] == created["start"]  # mismo formato que /slots y /hold (-05:00)
+    assert h["holdExpiresAt"] == created["holdExpiresAt"]
+    assert 4 * 60 < h["holdRemainingSeconds"] <= 5 * 60
+    assert h["holdRemainingSeconds"] <= body["remainingSeconds"]
+
+
+async def test_booking_muestra_solo_el_hold_vigente(ctx: dict) -> None:
+    day = next_monday()
+    await hold(ctx, local(day, 8))
+    await hold(ctx, local(day, 9), prof=2)  # el primero queda RELEASED
+    h = (await get_booking(ctx)).json()["hold"]
+    assert (h["professionalId"], datetime.fromisoformat(h["start"])) == (2, local(day, 9))
+
+
+async def test_booking_con_hold_vencido_trae_hold_null(ctx: dict) -> None:
+    await hold(ctx, local(next_monday(), 8))
+    await ctx["db"].execute(
+        text("UPDATE reservations SET hold_expires_at = now() - interval '1 second'")
+    )
+    await ctx["db"].commit()
+    assert (await get_booking(ctx)).json()["hold"] is None
+
+
+async def test_booking_tras_soltar_trae_hold_null(ctx: dict) -> None:
+    await hold(ctx, local(next_monday(), 8))
+    await ctx["api"].delete(HOLD, headers=bearer(ctx["token"]))
+    assert (await get_booking(ctx)).json()["hold"] is None
+
+
 # ---------- DELETE /hold ----------
 
 

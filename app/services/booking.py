@@ -6,7 +6,7 @@ import uuid
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 
-from sqlalchemy import Row, func, insert, select, update
+from sqlalchemy import ColumnElement, Row, func, insert, select, update
 from sqlalchemy.dialects.postgresql import Range
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -47,11 +47,26 @@ class CreatedSession:
 
 
 @dataclass(frozen=True)
+class CurrentHold:
+    professional: Professional
+    start: datetime
+    end: datetime
+    hold_expires_at: datetime
+    remaining_seconds: int
+
+
+@dataclass(frozen=True)
 class PublicView:
     service: Service
     sites: list[Site]
     expires_at: datetime
     remaining_seconds: int
+    hold: CurrentHold | None
+
+
+def _seconds_until(column: ColumnElement[datetime]) -> ColumnElement[float]:
+    """Segundos (redondeados hacia abajo) hasta `column` según now() de la BD."""
+    return func.floor(func.extract("epoch", column - func.now()))
 
 
 async def create_session(
@@ -145,6 +160,35 @@ async def get_public_view(db: AsyncSession, token_hash: bytes) -> PublicView:
         sites=list(sites),
         expires_at=session.expires_at,
         remaining_seconds=active.remaining_seconds,
+        hold=await _current_hold(db, session.id),
+    )
+
+
+async def _current_hold(db: AsyncSession, session_id: uuid.UUID) -> CurrentHold | None:
+    """Hold vigente de la sesión (para que el frontend lo recupere al recargar la página)."""
+    row = (
+        await db.execute(
+            select(
+                Reservation, _seconds_until(Reservation.hold_expires_at).label("remaining")
+            ).where(
+                Reservation.session_id == session_id,
+                Reservation.status == "HELD",
+                Reservation.hold_expires_at > func.now(),
+            )
+        )
+    ).one_or_none()
+    if row is None:
+        return None
+    reservation: Reservation = row.Reservation
+    professional = await db.get_one(
+        Professional, reservation.professional_id, options=[selectinload(Professional.site)]
+    )
+    return CurrentHold(
+        professional=professional,
+        start=reservation.period.lower,
+        end=reservation.period.upper,
+        hold_expires_at=reservation.hold_expires_at,  # type: ignore[arg-type]  # HELD ⇒ no nulo
+        remaining_seconds=max(0, int(row.remaining)),
     )
 
 
@@ -154,6 +198,7 @@ class HoldResult:
     start: datetime
     end: datetime
     hold_expires_at: datetime
+    remaining_seconds: int
 
 
 async def hold_slot(
@@ -203,7 +248,10 @@ async def hold_slot(
                         func.now() + timedelta(minutes=hold_ttl_minutes), session.expires_at
                     ),
                 )
-                .returning(Reservation.hold_expires_at)
+                .returning(
+                    Reservation.hold_expires_at,
+                    _seconds_until(Reservation.hold_expires_at).label("remaining"),
+                )
             )
         ).one()
     except IntegrityError as exc:
@@ -212,7 +260,13 @@ async def hold_slot(
             raise ApiError(409, *availability.SLOT_TAKEN) from None
         raise
     await db.commit()
-    return HoldResult(slot.professional_id, slot.start, slot.end, row.hold_expires_at)
+    return HoldResult(
+        slot.professional_id,
+        slot.start,
+        slot.end,
+        row.hold_expires_at,
+        max(0, int(row.remaining)),
+    )
 
 
 async def release_hold(db: AsyncSession, token_hash: bytes) -> None:

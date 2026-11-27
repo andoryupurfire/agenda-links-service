@@ -64,6 +64,21 @@ class HoldResponse(CamelModel):
     start: datetime
     end: datetime
     hold_expires_at: datetime
+    hold_remaining_seconds: int = Field(
+        description="Segundos que le quedan al hold según el reloj de la BD (cuenta regresiva)"
+    )
+
+
+class PublicHold(CamelModel):
+    """Cupo que esta sesión tiene apartado ahora (null si no hay hold vigente)."""
+
+    professional_id: int
+    professional_name: str
+    site_name: str
+    start: datetime
+    end: datetime
+    hold_expires_at: datetime
+    hold_remaining_seconds: int
 
 
 class ConfirmResponse(CamelModel):
@@ -84,3 +99,4 @@ class PublicBooking(CamelModel):
     sites: list[PublicSite]
     expires_at: datetime
     remaining_seconds: int
+    hold: PublicHold | None

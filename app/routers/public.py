@@ -15,6 +15,7 @@ from app.schemas import (
     HoldRequest,
     HoldResponse,
     PublicBooking,
+    PublicHold,
     PublicService,
     PublicSite,
     PublicSlot,
@@ -44,6 +45,19 @@ async def get_booking(
         sites=[PublicSite(name=s.name, address=s.address) for s in view.sites],
         expires_at=view.expires_at,
         remaining_seconds=view.remaining_seconds,
+        hold=(
+            PublicHold(
+                professional_id=view.hold.professional.id,
+                professional_name=view.hold.professional.full_name,
+                site_name=view.hold.professional.site.name,
+                start=view.hold.start.astimezone(availability.TZ),
+                end=view.hold.end.astimezone(availability.TZ),
+                hold_expires_at=view.hold.hold_expires_at,
+                hold_remaining_seconds=view.hold.remaining_seconds,
+            )
+            if view.hold
+            else None
+        ),
     )
 
 
@@ -75,6 +89,7 @@ async def create_hold(
         start=result.start.astimezone(availability.TZ),
         end=result.end.astimezone(availability.TZ),
         hold_expires_at=result.hold_expires_at,
+        hold_remaining_seconds=result.remaining_seconds,
     )
 
 

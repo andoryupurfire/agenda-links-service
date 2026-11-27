@@ -146,7 +146,8 @@ async def test_link_valido_da_200(api: AsyncClient, seeded: AsyncSession) -> Non
     assert 14 * 60 < body["remainingSeconds"] <= 15 * 60
     # Lo mínimo (Ley 1581): ni token, ni ids internos, ni datos del paciente.
     assert token not in resp.text
-    assert set(body) == {"status", "service", "sites", "expiresAt", "remainingSeconds"}
+    assert set(body) == {"status", "service", "sites", "expiresAt", "remainingSeconds", "hold"}
+    assert body["hold"] is None  # todavía no ha apartado cupo
 
 
 async def test_token_inventado_da_404(api: AsyncClient, seeded: AsyncSession) -> None:
