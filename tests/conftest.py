@@ -26,6 +26,7 @@ from sqlalchemy.ext.asyncio import (  # noqa: E402
     create_async_engine,
 )
 
+from app.db import get_session  # noqa: E402
 from app.main import app  # noqa: E402
 from app.models import Base  # noqa: E402
 
@@ -83,3 +84,20 @@ async def db(db_engine: AsyncEngine) -> AsyncIterator[AsyncSession]:
         await conn.execute(text(f"TRUNCATE {tables} RESTART IDENTITY CASCADE"))
     async with async_sessionmaker(db_engine, expire_on_commit=False)() as session:
         yield session
+
+
+@pytest.fixture
+async def api(db: AsyncSession, db_engine: AsyncEngine) -> AsyncIterator[AsyncClient]:
+    """Cliente HTTP cuya app usa la BD de test (vacía, ver fixture `db`)."""
+    maker = async_sessionmaker(db_engine, expire_on_commit=False)
+
+    async def _session() -> AsyncIterator[AsyncSession]:
+        async with maker() as s:
+            yield s
+
+    app.dependency_overrides[get_session] = _session
+    try:
+        async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as c:
+            yield c
+    finally:
+        app.dependency_overrides.pop(get_session, None)

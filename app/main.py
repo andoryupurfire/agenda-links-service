@@ -6,6 +6,8 @@ from fastapi.middleware.cors import CORSMiddleware
 
 from app.config import get_settings
 from app.db import engine
+from app.errors import ApiError, api_error_handler
+from app.routers import internal, public
 
 
 @asynccontextmanager
@@ -24,6 +26,10 @@ def create_app() -> FastAPI:
         allow_methods=["GET", "POST", "DELETE"],
         allow_headers=["Authorization", "Content-Type", "Idempotency-Key"],
     )
+
+    app.add_exception_handler(ApiError, api_error_handler)
+    app.include_router(internal.router)
+    app.include_router(public.router)
 
     @app.get("/health", tags=["health"])
     async def health() -> dict[str, str]:

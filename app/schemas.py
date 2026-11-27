@@ -1,0 +1,46 @@
+import uuid
+from datetime import datetime
+from typing import Literal
+
+from pydantic import BaseModel, ConfigDict, Field
+from pydantic.alias_generators import to_camel
+
+
+class CamelModel(BaseModel):
+    model_config = ConfigDict(alias_generator=to_camel, populate_by_name=True)
+
+
+class CreateBookingLinkRequest(CamelModel):
+    cups_code: str = Field(min_length=1, max_length=20, description="Código CUPS del servicio")
+    external_ref: str | None = Field(
+        default=None, max_length=200, description="Referencia opaca de Kapso; nunca la cédula"
+    )
+    ttl_minutes: Literal[15, 30] | None = Field(
+        default=None, description="Vigencia del link; por defecto LINK_TTL_MINUTES"
+    )
+
+
+class BookingLinkCreated(CamelModel):
+    url: str
+    expires_at: datetime
+    session_id: uuid.UUID
+
+
+class PublicService(CamelModel):
+    name: str
+    duration_minutes: int
+
+
+class PublicSite(CamelModel):
+    name: str
+    address: str | None
+
+
+class PublicBooking(CamelModel):
+    """Lo mínimo para el frontend (Ley 1581): sin ids internos ni datos del paciente."""
+
+    status: Literal["ACTIVE"]
+    service: PublicService
+    sites: list[PublicSite]
+    expires_at: datetime
+    remaining_seconds: int
