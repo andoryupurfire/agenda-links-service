@@ -3,12 +3,23 @@
 from datetime import date
 from typing import Annotated
 
-from fastapi import APIRouter, Depends, Query, Response
+from fastapi import APIRouter, Depends, Header, Query, Response, status
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.agenda.base import AgendaProvider, get_agenda_provider
+from app.config import Settings, get_settings
 from app.db import get_session
-from app.schemas import PublicBooking, PublicService, PublicSite, PublicSlot, PublicSlots
+from app.errors import ApiError
+from app.schemas import (
+    ConfirmResponse,
+    HoldRequest,
+    HoldResponse,
+    PublicBooking,
+    PublicService,
+    PublicSite,
+    PublicSlot,
+    PublicSlots,
+)
 from app.security import bearer_token_hash
 from app.services import availability, booking
 
@@ -33,6 +44,74 @@ async def get_booking(
         sites=[PublicSite(name=s.name, address=s.address) for s in view.sites],
         expires_at=view.expires_at,
         remaining_seconds=view.remaining_seconds,
+    )
+
+
+@router.post(
+    "/hold",
+    status_code=status.HTTP_201_CREATED,
+    response_model=HoldResponse,
+    responses={**GONE_RESPONSES, 409: {"description": "Cupo tomado"}, 422: {}},
+)
+async def create_hold(
+    response: Response,
+    body: HoldRequest,
+    token_hash: Annotated[bytes, Depends(bearer_token_hash)],
+    db: Annotated[AsyncSession, Depends(get_session)],
+    agenda: Annotated[AgendaProvider, Depends(get_agenda_provider)],
+    settings: Annotated[Settings, Depends(get_settings)],
+) -> HoldResponse:
+    response.headers["Cache-Control"] = "no-store"
+    result = await booking.hold_slot(
+        db,
+        agenda,
+        token_hash,
+        professional_id=body.professional_id,
+        start=body.start,
+        hold_ttl_minutes=settings.HOLD_TTL_MINUTES,
+    )
+    return HoldResponse(
+        professional_id=result.professional_id,
+        start=result.start.astimezone(availability.TZ),
+        end=result.end.astimezone(availability.TZ),
+        hold_expires_at=result.hold_expires_at,
+    )
+
+
+@router.delete("/hold", status_code=status.HTTP_204_NO_CONTENT, responses=GONE_RESPONSES)
+async def delete_hold(
+    token_hash: Annotated[bytes, Depends(bearer_token_hash)],
+    db: Annotated[AsyncSession, Depends(get_session)],
+) -> Response:
+    await booking.release_hold(db, token_hash)
+    return Response(status_code=status.HTTP_204_NO_CONTENT, headers={"Cache-Control": "no-store"})
+
+
+@router.post(
+    "/confirm",
+    response_model=ConfirmResponse,
+    responses={**GONE_RESPONSES, 409: {"description": "Sin hold vigente"}, 422: {}},
+)
+async def confirm_booking(
+    response: Response,
+    token_hash: Annotated[bytes, Depends(bearer_token_hash)],
+    db: Annotated[AsyncSession, Depends(get_session)],
+    idempotency_key: Annotated[str | None, Header(alias="Idempotency-Key", max_length=200)] = None,
+) -> ConfirmResponse:
+    response.headers["Cache-Control"] = "no-store"
+    if not idempotency_key:
+        raise ApiError(
+            422, "MISSING_IDEMPOTENCY_KEY", "Falta el header Idempotency-Key para confirmar."
+        )
+    c = await booking.confirm(db, token_hash, idempotency_key)
+    return ConfirmResponse(
+        appointment_id=c.reservation.id,
+        status=c.reservation.status,
+        start=c.reservation.period.lower.astimezone(availability.TZ),
+        end=c.reservation.period.upper.astimezone(availability.TZ),
+        professional_name=c.professional.full_name,
+        site_name=c.professional.site.name,
+        service_name=c.service.name,
     )
 
 

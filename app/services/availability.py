@@ -109,6 +109,62 @@ def resolve_range(date_from: date | None, date_to: date | None, today: date) -> 
     return date_from, date_to
 
 
+SLOT_NOT_IN_SCHEDULE = (
+    "SLOT_NOT_IN_SCHEDULE",
+    "Ese horario no existe en la agenda del profesional. Elige uno de la lista.",
+)
+SLOT_TAKEN = ("SLOT_TAKEN", "Ese horario acaba de ser tomado. Elige otro, por favor.")
+
+
+async def validate_slot(
+    db: AsyncSession,
+    agenda: AgendaProvider,
+    session: BookingSession,
+    professional_id: int,
+    start: datetime,
+) -> Slot:
+    """Comprueba que (profesional, inicio) sea un cupo real de su horario para el servicio de
+    la sesión, que no haya empezado y que la agenda externa no lo tenga ocupado. Que esté
+    libre en nuestra BD lo decide después el EXCLUDE `no_overlap` al insertar el hold."""
+    service = await db.get_one(Service, session.service_id)
+    professional = await db.scalar(
+        select(Professional)
+        .join(ProfessionalService, ProfessionalService.professional_id == Professional.id)
+        .where(
+            Professional.id == professional_id,
+            Professional.active.is_(True),
+            ProfessionalService.service_id == service.id,
+        )
+        .options(selectinload(Professional.schedules))
+    )
+    if professional is None:
+        raise ApiError(422, *SLOT_NOT_IN_SCHEDULE)
+
+    day = start.astimezone(TZ).date()
+    blocks = [
+        ScheduleBlock(professional.id, s.weekday, s.start_time, s.end_time)
+        for s in professional.schedules
+    ]
+    candidate = Slot(professional.id, start, start + timedelta(minutes=service.duration_minutes))
+    # not_before mínimo: aquí solo importa la grilla; el pasado se revisa aparte.
+    grid = generate_slots(
+        blocks, service.duration_minutes, day, day, not_before=datetime.min.replace(tzinfo=TZ)
+    )
+    if candidate not in grid:
+        raise ApiError(422, *SLOT_NOT_IN_SCHEDULE)
+
+    now: datetime = await db.scalar(select(func.now()))
+    if candidate.start < now:
+        raise ApiError(422, "SLOT_IN_PAST", "Ese horario ya pasó. Elige uno más adelante.")
+
+    if professional.calendar_id:
+        external = await agenda.busy([professional.calendar_id], candidate.start, candidate.end)
+        intervals = external.get(professional.calendar_id, [])
+        if any(_overlaps((candidate.start, candidate.end), (i.start, i.end)) for i in intervals):
+            raise ApiError(409, *SLOT_TAKEN)
+    return candidate
+
+
 async def available_slots(
     db: AsyncSession,
     agenda: AgendaProvider,

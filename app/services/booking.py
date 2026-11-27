@@ -6,9 +6,13 @@ import uuid
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 
-from sqlalchemy import func, insert, select, update
+from sqlalchemy import Row, func, insert, select, update
+from sqlalchemy.dialects.postgresql import Range
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.orm import selectinload
 
+from app.agenda.base import AgendaProvider
 from app.errors import ApiError
 from app.models import (
     BookingSession,
@@ -19,12 +23,20 @@ from app.models import (
     Site,
 )
 from app.security import generate_token, hash_token
+from app.services import availability
 
 GONE = {
     "USED": ("LINK_USED", "Este enlace ya se usó para agendar una cita."),
     "EXPIRED": ("LINK_EXPIRED", "El enlace venció. Pide uno nuevo por WhatsApp."),
     "REVOKED": ("LINK_REVOKED", "Este enlace fue anulado. Pide uno nuevo por WhatsApp."),
 }
+NO_ACTIVE_HOLD = (
+    "NO_ACTIVE_HOLD",
+    "No tienes un horario apartado o el apartado venció. Elige un horario de nuevo.",
+)
+KEY_REUSED = ("IDEMPOTENCY_KEY_REUSED", "Esa Idempotency-Key ya se usó en otra solicitud.")
+EXCLUSION_VIOLATION = "23P01"
+UNIQUE_VIOLATION = "23505"
 
 
 @dataclass(frozen=True)
@@ -76,21 +88,35 @@ class ActiveSession:
     remaining_seconds: int
 
 
-async def require_active_session(db: AsyncSession, token_hash: bytes) -> ActiveSession:
-    """Valida el link en cada request (status ACTIVE y expires_at > now() de la BD).
-    404 si no existe; 410 si venció, se usó o se revocó."""
-    row = (
-        await db.execute(
-            select(
-                BookingSession,
-                (BookingSession.expires_at > func.now()).label("live"),
-                func.extract("epoch", BookingSession.expires_at - func.now()).label("remaining"),
-            ).where(BookingSession.token_hash == token_hash)
+async def _load_session(db: AsyncSession, token_hash: bytes, *, for_update: bool) -> Row:
+    """Sesión por sha256(token), con vigencia calculada por la BD. 404 si no existe.
+    Con `for_update` bloquea la fila: serializa hold/release/confirm de una misma sesión."""
+    stmt = (
+        select(
+            BookingSession,
+            (BookingSession.expires_at > func.now()).label("live"),
+            func.extract("epoch", BookingSession.expires_at - func.now()).label("remaining"),
         )
-    ).one_or_none()
+        .where(BookingSession.token_hash == token_hash)
+        .execution_options(populate_existing=True)
+    )
+    if for_update:
+        stmt = stmt.with_for_update(of=BookingSession)
+    row = (await db.execute(stmt)).one_or_none()
     if row is None:
         raise ApiError(404, "LINK_NOT_FOUND", "El enlace de agendamiento no existe.")
+    return row
 
+
+async def require_active_session(
+    db: AsyncSession, token_hash: bytes, *, for_update: bool = False
+) -> ActiveSession:
+    """Valida el link en cada request (status ACTIVE y expires_at > now() de la BD).
+    404 si no existe; 410 si venció, se usó o se revocó."""
+    return await _ensure_active(db, await _load_session(db, token_hash, for_update=for_update))
+
+
+async def _ensure_active(db: AsyncSession, row: Row) -> ActiveSession:
     session: BookingSession = row.BookingSession
     if session.status == "ACTIVE" and not row.live:
         await _expire(db, session.id)
@@ -120,6 +146,166 @@ async def get_public_view(db: AsyncSession, token_hash: bytes) -> PublicView:
         expires_at=session.expires_at,
         remaining_seconds=active.remaining_seconds,
     )
+
+
+@dataclass(frozen=True)
+class HoldResult:
+    professional_id: int
+    start: datetime
+    end: datetime
+    hold_expires_at: datetime
+
+
+async def hold_slot(
+    db: AsyncSession,
+    agenda: AgendaProvider,
+    token_hash: bytes,
+    *,
+    professional_id: int,
+    start: datetime,
+    hold_ttl_minutes: int,
+) -> HoldResult:
+    """Aparta un cupo. Todo en UNA transacción con la sesión bloqueada (FOR UPDATE):
+    (1) expira holds vencidos que se solapen, (2) libera el hold previo de la sesión,
+    (3) inserta. Si el EXCLUDE `no_overlap` lo rechaza → 409 y se revierte todo, así que la
+    sesión conserva su hold anterior."""
+    session = (await require_active_session(db, token_hash, for_update=True)).session
+    slot = await availability.validate_slot(db, agenda, session, professional_id, start)
+    period = Range(slot.start, slot.end, bounds="[)")
+
+    await db.execute(  # (1)
+        update(Reservation)
+        .where(
+            Reservation.status == "HELD",
+            Reservation.hold_expires_at <= func.now(),
+            Reservation.professional_id == slot.professional_id,
+            Reservation.period.overlaps(period),
+        )
+        .values(status="EXPIRED")
+    )
+    await db.execute(  # (2)
+        update(Reservation)
+        .where(Reservation.session_id == session.id, Reservation.status == "HELD")
+        .values(status="RELEASED")
+    )
+    try:  # (3)
+        row = (
+            await db.execute(
+                insert(Reservation)
+                .values(
+                    session_id=session.id,
+                    professional_id=slot.professional_id,
+                    service_id=session.service_id,
+                    period=period,
+                    status="HELD",
+                    # Nunca más allá del link.
+                    hold_expires_at=func.least(
+                        func.now() + timedelta(minutes=hold_ttl_minutes), session.expires_at
+                    ),
+                )
+                .returning(Reservation.hold_expires_at)
+            )
+        ).one()
+    except IntegrityError as exc:
+        await db.rollback()
+        if _sqlstate(exc) == EXCLUSION_VIOLATION:
+            raise ApiError(409, *availability.SLOT_TAKEN) from None
+        raise
+    await db.commit()
+    return HoldResult(slot.professional_id, slot.start, slot.end, row.hold_expires_at)
+
+
+async def release_hold(db: AsyncSession, token_hash: bytes) -> None:
+    """Suelta el hold activo de la sesión, si lo hay. Idempotente."""
+    session = (await require_active_session(db, token_hash, for_update=True)).session
+    await db.execute(
+        update(Reservation)
+        .where(Reservation.session_id == session.id, Reservation.status == "HELD")
+        .values(status="RELEASED")
+    )
+    await db.commit()
+
+
+@dataclass(frozen=True)
+class Confirmation:
+    reservation: Reservation
+    professional: Professional
+    service: Service
+
+
+async def confirm(db: AsyncSession, token_hash: bytes, idempotency_key: str) -> Confirmation:
+    """Convierte el hold en cita CONFIRMED y marca la sesión USED (link de un solo uso).
+    Idempotente: con la misma Idempotency-Key devuelve la misma cita aunque la sesión ya
+    esté USED. La sesión se bloquea primero, así un doble click espera al primero y luego
+    encuentra la key ya guardada."""
+    row = await _load_session(db, token_hash, for_update=True)
+    session: BookingSession = row.BookingSession
+
+    existing = await db.scalar(
+        select(Reservation).where(Reservation.idempotency_key == idempotency_key)
+    )
+    if existing is not None:
+        if existing.session_id != session.id:
+            raise ApiError(422, *KEY_REUSED)
+        return await _confirmation(db, existing)
+
+    await _ensure_active(db, row)
+    held = (
+        await db.execute(
+            select(Reservation, (Reservation.hold_expires_at > func.now()).label("live"))
+            .where(Reservation.session_id == session.id, Reservation.status == "HELD")
+            .with_for_update(of=Reservation)
+        )
+    ).one_or_none()
+    if held is None or not held.live:
+        if held is not None:
+            await db.execute(
+                update(Reservation)
+                .where(Reservation.id == held.Reservation.id)
+                .values(status="EXPIRED")
+            )
+            await db.commit()
+        raise ApiError(409, *NO_ACTIVE_HOLD)
+
+    reservation: Reservation = held.Reservation
+    try:
+        await db.execute(
+            update(Reservation)
+            .where(Reservation.id == reservation.id)
+            .values(
+                status="CONFIRMED",
+                hold_expires_at=None,
+                confirmed_at=func.now(),
+                idempotency_key=idempotency_key,
+            )
+        )
+    except IntegrityError as exc:  # otra sesión guardó la misma key en paralelo
+        await db.rollback()
+        if _sqlstate(exc) == UNIQUE_VIOLATION:
+            raise ApiError(422, *KEY_REUSED) from None
+        raise
+    await db.execute(
+        update(BookingSession)
+        .where(BookingSession.id == session.id)
+        .values(status="USED", used_at=func.now())
+    )
+    await db.commit()
+    # TODO(outbox): encolar la sincronización con el AgendaProvider (Google no es la fuente
+    # de verdad; si falla, la cita sigue confirmada aquí).
+    await db.refresh(reservation)
+    return await _confirmation(db, reservation)
+
+
+async def _confirmation(db: AsyncSession, reservation: Reservation) -> Confirmation:
+    professional = await db.get_one(
+        Professional, reservation.professional_id, options=[selectinload(Professional.site)]
+    )
+    service = await db.get_one(Service, reservation.service_id)
+    return Confirmation(reservation=reservation, professional=professional, service=service)
+
+
+def _sqlstate(exc: IntegrityError) -> str | None:
+    return getattr(exc.orig, "sqlstate", None) or getattr(exc.orig.__cause__, "sqlstate", None)
 
 
 async def _expire(db: AsyncSession, session_id: uuid.UUID) -> None:

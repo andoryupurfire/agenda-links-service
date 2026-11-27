@@ -2,7 +2,7 @@ import uuid
 from datetime import datetime
 from typing import Literal
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import AwareDatetime, BaseModel, ConfigDict, Field
 from pydantic.alias_generators import to_camel
 
 
@@ -49,6 +49,28 @@ class PublicSlots(CamelModel):
     timezone: str
     duration_minutes: int
     slots: list[PublicSlot]
+
+
+class HoldRequest(CamelModel):
+    professional_id: int
+    start: AwareDatetime = Field(description="Inicio del cupo, con zona horaria")
+
+
+class HoldResponse(CamelModel):
+    professional_id: int
+    start: datetime
+    end: datetime
+    hold_expires_at: datetime
+
+
+class ConfirmResponse(CamelModel):
+    appointment_id: uuid.UUID
+    status: str
+    start: datetime
+    end: datetime
+    professional_name: str
+    site_name: str
+    service_name: str
 
 
 class PublicBooking(CamelModel):
