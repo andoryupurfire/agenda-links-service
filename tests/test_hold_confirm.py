@@ -102,11 +102,20 @@ async def test_hold_no_pasa_del_vencimiento_del_link(ctx: dict) -> None:
         (0, 8, 10, 1),  # desalineado con la grilla de 20 min
         (0, 12, 0, 1),  # fuera del bloque (almuerzo)
         (0, 11, 50, 1),  # empieza dentro pero termina fuera del bloque
-        (0, 7, 40, 1),  # antes de abrir
-        (5, 9, 0, 1),  # sábado
+        (0, 6, 40, 1),  # antes de abrir (07:00)
+        (6, 20, 0, 1),  # domingo, ya cerrado (20:00)
+        (6, 19, 50, 1),  # domingo, termina después del cierre
         (0, 8, 0, 999),  # profesional inexistente
     ],
-    ids=["desalineado", "almuerzo", "se-sale-del-bloque", "antes-de-abrir", "sabado", "prof-999"],
+    ids=[
+        "desalineado",
+        "almuerzo",
+        "se-sale-del-bloque",
+        "antes-de-abrir",
+        "despues-de-cerrar",
+        "pasa-el-cierre",
+        "prof-999",
+    ],
 )
 async def test_hold_rechaza_cupo_fuera_del_horario(
     ctx: dict, day_offset: int, hour: int, minute: int, prof: int

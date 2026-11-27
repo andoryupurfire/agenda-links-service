@@ -64,6 +64,10 @@ def test_remove_busy_quita_solapes_parciales_y_respeta_contiguos() -> None:
 # ---------- GET /v1/public/booking/slots ----------
 
 
+# Cupos por día con los datos semilla: 2 profesionales x (07-12: 15 + 14-20: 18).
+DAY_SLOTS = 2 * (15 + 18)
+
+
 def next_monday() -> date:
     today = datetime.now(TZ).date()
     return today + timedelta(days=7 - today.weekday())  # siempre en el futuro
@@ -140,17 +144,18 @@ async def test_dia_completo_sin_reservas(ctx: dict) -> None:
     body = resp.json()
     assert body["timezone"] == "America/Bogota"
     assert body["durationMinutes"] == 20
-    # 2 profesionales x (12 slots 08-12 + 12 slots 14-18)
-    assert len(body["slots"]) == 48
+    assert len(body["slots"]) == DAY_SLOTS
     first = body["slots"][0]
-    assert first["start"] == local(day, 8).isoformat()  # con offset -05:00
+    assert first["start"] == local(day, 7).isoformat()  # con offset -05:00
     assert first["professionalName"] in {"Dra. Ana Gómez", "Dr. Carlos Ruiz"}
     assert first["siteName"] == "Sede Principal"
     assert first["heldByMe"] is False
 
 
-async def test_sabado_no_hay_slots(ctx: dict) -> None:
-    resp = await get_slots(ctx, next_monday() + timedelta(days=5))
+async def test_dia_sin_horario_no_tiene_slots(ctx: dict) -> None:
+    await ctx["db"].execute(text("DELETE FROM work_schedules WHERE weekday = 6"))
+    await ctx["db"].commit()
+    resp = await get_slots(ctx, next_monday() + timedelta(days=5))  # sábado
     assert resp.status_code == 200
     assert resp.json()["slots"] == []
 
@@ -161,7 +166,7 @@ async def test_cita_confirmada_bloquea_solo_a_su_profesional(ctx: dict) -> None:
     body = (await get_slots(ctx, day)).json()
     assert local(day, 8) not in starts(body, 1)
     assert local(day, 8) in starts(body, 2)
-    assert len(body["slots"]) == 47
+    assert len(body["slots"]) == DAY_SLOTS - 1
 
 
 async def test_cita_desalineada_bloquea_dos_slots(ctx: dict) -> None:
@@ -200,7 +205,7 @@ async def test_mi_propio_hold_aparece_marcado(ctx: dict) -> None:
     assert len(mine) == 1
     assert mine[0]["professionalId"] == 1
     assert datetime.fromisoformat(mine[0]["start"]) == local(day, 9)
-    assert len(body["slots"]) == 48
+    assert len(body["slots"]) == DAY_SLOTS
 
 
 async def test_ocupado_externo_bloquea(ctx: dict) -> None:
@@ -221,7 +226,7 @@ async def test_ocupado_externo_bloquea(ctx: dict) -> None:
 async def test_varios_dias_ordenados(ctx: dict) -> None:
     day = next_monday()
     body = (await get_slots(ctx, day, to=day + timedelta(days=6))).json()
-    assert len(body["slots"]) == 48 * 5  # lunes a viernes
+    assert len(body["slots"]) == DAY_SLOTS * 7  # lunes a domingo
     keys = [(s["start"], s["professionalName"]) for s in body["slots"]]
     assert keys == sorted(keys)
 

@@ -96,6 +96,7 @@ tests/
 - Servidor: `uvicorn app.main:app --reload`
 - Tests: `pytest -q`
 - Lint/format: `ruff check . --fix && ruff format .`
+- Datos semilla de la demo (idempotente): `uv run python -m scripts.seed`
 - Crear un link de prueba: `uv run python scripts/crear_link.py [--ttl 2] [--ref demo]`
 
 ## Cómo trabajar en este repo
