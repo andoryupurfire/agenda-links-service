@@ -12,6 +12,7 @@ from app.config import Settings, get_settings
 from app.errors import ApiError
 
 _api_key_header = APIKeyHeader(name="X-API-Key", auto_error=False)
+API_KEY_CHALLENGE = {"WWW-Authenticate": 'ApiKey header="X-API-Key"'}
 _bearer = HTTPBearer(auto_error=False)
 
 
@@ -29,7 +30,10 @@ async def require_api_key(
 ) -> None:
     expected = settings.INTERNAL_API_KEY.get_secret_value().encode()
     if api_key is None or not secrets.compare_digest(api_key.encode(), expected):
-        raise ApiError(401, "INVALID_API_KEY", "API key inválida o ausente.")
+        # RFC 9110: todo 401 lleva WWW-Authenticate. Aquí no es Bearer: es una API key en header.
+        raise ApiError(
+            401, "INVALID_API_KEY", "API key inválida o ausente.", headers=API_KEY_CHALLENGE
+        )
 
 
 async def bearer_token_hash(
@@ -37,5 +41,10 @@ async def bearer_token_hash(
 ) -> bytes:
     """Devuelve sha256(token) del header `Authorization: Bearer <token>`."""
     if credentials is None or not credentials.credentials:
-        raise ApiError(401, "MISSING_TOKEN", "Falta el token del enlace de agendamiento.")
+        raise ApiError(
+            401,
+            "MISSING_TOKEN",
+            "Falta el token del enlace de agendamiento.",
+            headers={"WWW-Authenticate": "Bearer"},
+        )
     return hash_token(credentials.credentials)

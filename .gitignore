@@ -7,3 +7,5 @@ __pycache__/
 *.pyc
 .pytest_cache/
 .ruff_cache/
+# Salida de scripts/capture_contract.py (respuestas reales, regenerable).
+api_capture.json

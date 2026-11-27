@@ -76,6 +76,24 @@ def test_error_de_la_api_muestra_reason_code() -> None:
         crear_link("http://h", "k", cups_code="890201", ttl_minutes=2, opener=opener)
 
 
+def test_error_de_validacion_muestra_los_campos() -> None:
+    opener = FakeOpener(
+        error=http_error(
+            422,
+            {
+                "status": 422,
+                "reasonCode": "VALIDATION_ERROR",
+                "message": "Algunos datos de la solicitud no son válidos.",
+                "data": {
+                    "errors": [{"field": "body.ttlMinutes", "type": "int_parsing", "message": "x"}]
+                },
+            },
+        )
+    )
+    with pytest.raises(CrearLinkError, match=r"422 VALIDATION_ERROR: .*body\.ttlMinutes"):
+        crear_link("http://h", "k", cups_code="890201", opener=opener)
+
+
 def test_error_sin_json() -> None:
     opener = FakeOpener(error=http_error(502, "<html>Bad Gateway</html>"))
     with pytest.raises(CrearLinkError, match="HTTP 502"):

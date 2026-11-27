@@ -2,7 +2,7 @@
 name = "agenda-links-service"
 version = "0.1.0"
 description = "Links temporales y seguros para reservar citas médicas (RN-11)."
-readme = "CLAUDE.md"
+readme = "README.md"
 requires-python = ">=3.12"
 dependencies = [
     "fastapi>=0.115",

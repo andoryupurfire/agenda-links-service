@@ -13,7 +13,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.config import Settings, get_settings
 from app.db import engine, get_session
-from app.errors import ApiError, api_error_handler
+from app.errors import register_error_handlers
 from app.routers import internal, public
 
 logger = logging.getLogger(__name__)
@@ -40,7 +40,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         allow_methods=["GET", "POST", "DELETE"],
         allow_headers=["Authorization", "Content-Type", "Idempotency-Key"],
     )
-    app.add_exception_handler(ApiError, api_error_handler)
+    register_error_handlers(app)
     app.include_router(internal.router)
     app.include_router(public.router)
 

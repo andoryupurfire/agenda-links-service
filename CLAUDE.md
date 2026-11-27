@@ -83,6 +83,7 @@ migrations/          # Alembic
 scripts/crear_link.py  # crea un link como lo haría Kapso e imprime la URL (solo stdlib)
 scripts/seed.py      # python -m scripts.seed
 scripts/start.py     # arranque en Render: migraciones → seed si SEED_DEMO → uvicorn 0.0.0.0:$PORT
+scripts/capture_contract.py  # captura respuestas reales para docs/API_CONTRACT.md (--check-doc)
 render.yaml          # Blueprint de Render (web + Postgres 16 gratis, Virginia); pasos en DEPLOY.md
 tests/
 ```
@@ -113,3 +114,7 @@ tests/
   cupo a la vez → exactamente 1 recibe 201.
 - No agregues dependencias nuevas sin decir por qué.
 - Mensajes de error al usuario en español; códigos (`reasonCode`) en MAYÚSCULAS_CON_GUION_BAJO.
+- Todo error usa el sobre `{status, reasonCode, message, data}` + `Cache-Control: no-store`
+  (`app/errors.py`): lanza `ApiError`; los 422 de validación salen como `VALIDATION_ERROR`.
+- Si cambias respuestas de la API, actualiza `docs/API_CONTRACT.md` y verifica con
+  `uv run python -m scripts.capture_contract --check-doc docs/API_CONTRACT.md` (ver README).

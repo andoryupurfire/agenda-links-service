@@ -109,9 +109,11 @@ def _describe_http_error(exc: urllib.error.HTTPError) -> str:
     except (ValueError, OSError):
         data = None
     if isinstance(data, dict) and "reasonCode" in data:
-        return f"{exc.code} {data['reasonCode']}: {data.get('message', '')}".strip()
-    if isinstance(data, dict) and "detail" in data:  # validación de FastAPI
-        return f"{exc.code} datos inválidos: {json.dumps(data['detail'], ensure_ascii=False)}"
+        text = f"{exc.code} {data['reasonCode']}: {data.get('message', '')}".strip()
+        errors = (data.get("data") or {}).get("errors") or []
+        if errors:  # VALIDATION_ERROR: qué campos fallaron
+            text += " (" + "; ".join(f"{e['field']}: {e['message']}" for e in errors) + ")"
+        return text
     return f"HTTP {exc.code}"
 
 

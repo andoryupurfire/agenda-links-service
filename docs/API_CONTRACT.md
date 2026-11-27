@@ -5,10 +5,11 @@ Contrato de los endpoints que usan el **frontend** (`/v1/public/booking/*`) y **
 
 > **Origen de los ejemplos.** Todas las respuestas de este documento son **llamadas reales**
 > hechas el 2026-11-27 contra el servidor local (`ENV=prod`, base de desarrollo con los datos
-> semilla). Solo se reemplazaron el token del link (`<token>`) y la API key
-> (`<INTERNAL_API_KEY>`). Los `reasonCode` y mensajes coinciden con los que fijan los tests
-> (`tests/test_booking_links.py`, `tests/test_hold_confirm.py`, `tests/test_availability.py`).
-> Las listas de cupos se recortan a los primeros elementos; se indica cuántos había.
+> semilla) con `scripts/capture_contract.py`. Solo se reemplazaron el token del link
+> (`<token>`) y la API key (`<INTERNAL_API_KEY>`). Los `reasonCode` y mensajes coinciden con los
+> que fijan los tests. Las listas de cupos se recortan a los primeros elementos; se indica
+> cuántos había. Para regenerarlos y comprobar que siguen vigentes:
+> `uv run python -m scripts.capture_contract --check-doc docs/API_CONTRACT.md` (ver README).
 
 ---
 
@@ -35,34 +36,82 @@ En los requests, `start` **debe** llevar offset (sin offset → 422).
 
 **Nombres de campos.** JSON en camelCase.
 
-**Caché.** Las respuestas de la API pública llevan `Cache-Control: no-store`.
+**Caché.** Las respuestas de la API pública y **todos** los errores llevan
+`Cache-Control: no-store`.
 
 ### Formato de error
 
-Los errores de negocio tienen siempre esta forma:
+**Todos** los errores (de negocio, de validación y del framework) tienen el mismo sobre:
 
-```json
-{ "reasonCode": "LINK_EXPIRED", "message": "El enlace venció. Pide uno nuevo por WhatsApp." }
-```
+| Campo | Tipo | Descripción |
+|---|---|---|
+| `status` | entero | El código HTTP de la respuesta (igual al status line). |
+| `reasonCode` | string | Estable, en MAYÚSCULAS. **El frontend decide con este campo.** |
+| `message` | string | Texto en español, apto para mostrar al usuario. |
+| `data` | objeto \| null | `null` en los errores de negocio; `{"errors": [...]}` en `VALIDATION_ERROR`. |
 
-- `reasonCode`: estable, en MAYÚSCULAS; **el frontend decide con este campo**.
-- `message`: texto en español, apto para mostrar al usuario.
-
-**Excepción — errores de validación de FastAPI (422 sin `reasonCode`).** Cuando el body o los
-query params no tienen el tipo esperado (campo faltante, número no numérico, fecha mal escrita,
-fecha sin zona horaria), la respuesta es la estándar de FastAPI, con `detail` y **sin**
-`reasonCode` ni `Cache-Control`:
+Error de negocio:
 
 ```json
 {
-  "detail": [
-    { "type": "missing", "loc": ["body", "professionalId"], "msg": "Field required", "input": { "start": "2026-11-30T08:00:00" } }
-  ]
+  "status": 410,
+  "reasonCode": "LINK_EXPIRED",
+  "message": "El enlace venció. Pide uno nuevo por WhatsApp.",
+  "data": null
 }
 ```
 
-El frontend debe tratar un 422 **sin** `reasonCode` como «solicitud mal formada» (bug del
-cliente), no como un caso de negocio.
+**`VALIDATION_ERROR` (422).** Cuando el body, los query params o los headers no tienen la
+forma esperada (campo faltante, número no numérico, fecha mal escrita, fecha sin zona horaria,
+JSON malformado), `data.errors` lista cada problema:
+
+| Campo de cada error | Ejemplo | Descripción |
+|---|---|---|
+| `field` | `body.professionalId`, `query.from` | Dónde: `body.`, `query.` o `header.` + nombre del campo. |
+| `type` | `missing`, `int_parsing`, `timezone_aware`, `json_invalid` | Tipo de error de Pydantic (estable). |
+| `message` | `Field required` | Descripción técnica en inglés (para logs, no para el usuario). |
+
+Por privacidad (Ley 1581) **no** se devuelve el valor que envió el cliente.
+
+```json
+{
+  "status": 422,
+  "reasonCode": "VALIDATION_ERROR",
+  "message": "Algunos datos de la solicitud no son válidos.",
+  "data": {
+    "errors": [
+      {
+        "field": "body.professionalId",
+        "type": "missing",
+        "message": "Field required"
+      },
+      {
+        "field": "body.start",
+        "type": "timezone_aware",
+        "message": "Input should have timezone info"
+      }
+    ]
+  }
+}
+```
+
+El frontend debe tratar `VALIDATION_ERROR` como «solicitud mal formada» (bug del cliente): no
+es un caso de negocio que el paciente pueda resolver.
+
+**Errores del framework.** Una ruta inexistente (`404 NOT_FOUND`) o un método no permitido
+(`405 METHOD_NOT_ALLOWED`, con el header `Allow`) también usan el sobre. Ejemplos capturados
+(`GET /v1/no-existe` y `PUT /v1/public/booking/hold`):
+
+```json
+{"status": 404, "reasonCode": "NOT_FOUND", "message": "El recurso solicitado no existe.", "data": null}
+```
+
+```json
+{"status": 405, "reasonCode": "METHOD_NOT_ALLOWED", "message": "Método no permitido para este recurso.", "data": null}
+```
+
+Ojo: `NOT_FOUND` (la ruta no existe) es distinto de `LINK_NOT_FOUND` (la ruta existe pero el
+token no).
 
 ### Tabla de `reasonCode`
 
@@ -84,18 +133,21 @@ cliente), no como un caso de negocio.
 | 422 | `IDEMPOTENCY_KEY_REUSED` | `POST /confirm` | La key ya la usó otra sesión: generar una nueva. |
 | 422 | `SERVICE_NOT_FOUND` | `POST /v1/booking-links` | (Kapso) CUPS inexistente o inactivo. |
 | 422 | `TTL_NOT_ALLOWED` | `POST /v1/booking-links` | (Kapso) `ttlMinutes` no permitido en este entorno. |
+| 422 | `VALIDATION_ERROR` | todos | Body/query/headers mal formados; detalle en `data.errors`. Bug del cliente. |
+| 404 | `NOT_FOUND` | cualquiera | La ruta no existe. Bug del cliente. |
+| 405 | `METHOD_NOT_ALLOWED` | cualquiera | Método HTTP equivocado para la ruta. Bug del cliente. |
 
 **Precedencia de errores en la API pública** (medida con requests que fallan en varias cosas a
 la vez):
 
 1. `401 MISSING_TOKEN` — falta el header `Authorization: Bearer`;
-2. `422` de validación de FastAPI (sin `reasonCode`) — body o query mal formados;
+2. `422 VALIDATION_ERROR` — body, query o headers mal formados;
 3. `404 LINK_NOT_FOUND` — token desconocido;
 4. `410` — link vencido, usado o revocado;
 5. errores de negocio del endpoint (`409` y `422` con `reasonCode`).
 
 Ejemplo: `POST /hold` sin token y con body inválido → 401; con un token inventado y body
-inválido → 422 de validación (no 404).
+inválido → `422 VALIDATION_ERROR` (no 404).
 
 ---
 
@@ -167,8 +219,8 @@ Crea un link de agendamiento.
 ```json
 {
   "url": "http://localhost:5173/agendar/<token>",
-  "expiresAt": "2026-11-27T20:31:40.958028Z",
-  "sessionId": "2d2d8cf4-cdcb-4938-8fa3-6569ec1cafac"
+  "expiresAt": "2026-11-27T20:54:30.275031Z",
+  "sessionId": "7b1fdfcc-1b6e-465c-9d51-4f843f433a34"
 }
 ```
 
@@ -177,18 +229,19 @@ Con `"ttlMinutes": 30` (misma forma; `expiresAt` 30 min después):
 ```json
 {
   "url": "http://localhost:5173/agendar/<token>",
-  "expiresAt": "2026-11-27T20:46:41.046791Z",
-  "sessionId": "383ae28b-3d89-44b1-a93a-e444ff3624db"
+  "expiresAt": "2026-11-27T21:09:32.427259Z",
+  "sessionId": "24be827a-595b-4948-aba7-7ca2d39c5b62"
 }
 ```
 
 ### 401 Unauthorized — `INVALID_API_KEY`
 
 Sin header `X-API-Key` o con un valor incorrecto (misma respuesta en ambos casos). Headers:
-`Cache-Control: no-store`, `WWW-Authenticate: Bearer`.
+`Cache-Control: no-store`, `WWW-Authenticate: ApiKey header="X-API-Key"` (el esquema es API key
+en header, no Bearer; todo 401 debe llevar `WWW-Authenticate` según RFC 9110).
 
 ```json
-{ "reasonCode": "INVALID_API_KEY", "message": "API key inválida o ausente." }
+{"status": 401, "reasonCode": "INVALID_API_KEY", "message": "API key inválida o ausente.", "data": null}
 ```
 
 ### 422 Unprocessable Entity
@@ -196,26 +249,49 @@ Sin header `X-API-Key` o con un valor incorrecto (misma respuesta en ambos casos
 `SERVICE_NOT_FOUND` — `{"cupsCode": "000000"}`:
 
 ```json
-{ "reasonCode": "SERVICE_NOT_FOUND", "message": "El servicio solicitado no existe o no está activo." }
+{
+  "status": 422,
+  "reasonCode": "SERVICE_NOT_FOUND",
+  "message": "El servicio solicitado no existe o no está activo.",
+  "data": null
+}
 ```
 
 `TTL_NOT_ALLOWED` — `{"cupsCode": "890201", "ttlMinutes": 20}` con `ENV=prod`:
 
 ```json
-{ "reasonCode": "TTL_NOT_ALLOWED", "message": "La vigencia del enlace debe ser de 15 o 30 minutos." }
+{
+  "status": 422,
+  "reasonCode": "TTL_NOT_ALLOWED",
+  "message": "La vigencia del enlace debe ser de 15 o 30 minutos.",
+  "data": null
+}
 ```
 
 Con `ENV=demo` el mensaje es `"La vigencia del enlace debe ser de 2, 15 o 30 minutos."`
 (tomado de la aserción de `tests/test_booking_links.py`).
 
-Validación (sin `reasonCode`) — `{"ttlMinutes": "quince"}`:
+`VALIDATION_ERROR` — `{"ttlMinutes": "quince"}`:
 
 ```json
 {
-  "detail": [
-    { "type": "missing", "loc": ["body", "cupsCode"], "msg": "Field required", "input": { "ttlMinutes": "quince" } },
-    { "type": "int_parsing", "loc": ["body", "ttlMinutes"], "msg": "Input should be a valid integer, unable to parse string as an integer", "input": "quince" }
-  ]
+  "status": 422,
+  "reasonCode": "VALIDATION_ERROR",
+  "message": "Algunos datos de la solicitud no son válidos.",
+  "data": {
+    "errors": [
+      {
+        "field": "body.cupsCode",
+        "type": "missing",
+        "message": "Field required"
+      },
+      {
+        "field": "body.ttlMinutes",
+        "type": "int_parsing",
+        "message": "Input should be a valid integer, unable to parse string as an integer"
+      }
+    ]
+  }
 }
 ```
 
@@ -241,10 +317,18 @@ Sin cupo apartado:
 ```json
 {
   "status": "ACTIVE",
-  "service": { "name": "Consulta de primera vez por medicina general", "durationMinutes": 20 },
-  "sites": [ { "name": "Sede Principal", "address": null } ],
-  "expiresAt": "2026-11-27T20:31:40.958028Z",
-  "remainingSeconds": 899,
+  "service": {
+    "name": "Consulta de primera vez por medicina general",
+    "durationMinutes": 20
+  },
+  "sites": [
+    {
+      "name": "Sede Principal",
+      "address": null
+    }
+  ],
+  "expiresAt": "2026-11-27T20:54:30.275031Z",
+  "remainingSeconds": 885,
   "hold": null
 }
 ```
@@ -254,18 +338,26 @@ Con un cupo apartado (después de `POST /hold`), `hold` trae el cupo y su cuenta
 ```json
 {
   "status": "ACTIVE",
-  "service": { "name": "Consulta de primera vez por medicina general", "durationMinutes": 20 },
-  "sites": [ { "name": "Sede Principal", "address": null } ],
-  "expiresAt": "2026-11-27T20:31:40.958028Z",
-  "remainingSeconds": 898,
+  "service": {
+    "name": "Consulta de primera vez por medicina general",
+    "durationMinutes": 20
+  },
+  "sites": [
+    {
+      "name": "Sede Principal",
+      "address": null
+    }
+  ],
+  "expiresAt": "2026-11-27T20:54:30.275031Z",
+  "remainingSeconds": 852,
   "hold": {
     "professionalId": 1,
     "professionalName": "Dra. Ana Gómez",
     "siteName": "Sede Principal",
     "start": "2026-11-30T08:00:00-05:00",
     "end": "2026-11-30T08:20:00-05:00",
-    "holdExpiresAt": "2026-11-27T20:21:42.661594Z",
-    "holdRemainingSeconds": 299
+    "holdExpiresAt": "2026-11-27T20:45:15.631710Z",
+    "holdRemainingSeconds": 297
   }
 }
 ```
@@ -284,13 +376,23 @@ Sin header `Authorization` (o no es `Bearer`). Headers: `Cache-Control: no-store
 `WWW-Authenticate: Bearer`.
 
 ```json
-{ "reasonCode": "MISSING_TOKEN", "message": "Falta el token del enlace de agendamiento." }
+{
+  "status": 401,
+  "reasonCode": "MISSING_TOKEN",
+  "message": "Falta el token del enlace de agendamiento.",
+  "data": null
+}
 ```
 
 ### 404 Not Found — `LINK_NOT_FOUND`
 
 ```json
-{ "reasonCode": "LINK_NOT_FOUND", "message": "El enlace de agendamiento no existe." }
+{
+  "status": 404,
+  "reasonCode": "LINK_NOT_FOUND",
+  "message": "El enlace de agendamiento no existe.",
+  "data": null
+}
 ```
 
 ### 410 Gone
@@ -298,20 +400,35 @@ Sin header `Authorization` (o no es `Bearer`). Headers: `Cache-Control: no-store
 `LINK_EXPIRED` (venció; si estaba `ACTIVE`, la API la marca `EXPIRED` y libera su hold en ese momento):
 
 ```json
-{ "reasonCode": "LINK_EXPIRED", "message": "El enlace venció. Pide uno nuevo por WhatsApp." }
+{
+  "status": 410,
+  "reasonCode": "LINK_EXPIRED",
+  "message": "El enlace venció. Pide uno nuevo por WhatsApp.",
+  "data": null
+}
 ```
 
 `LINK_USED` (ya se confirmó una cita con este link):
 
 ```json
-{ "reasonCode": "LINK_USED", "message": "Este enlace ya se usó para agendar una cita." }
+{
+  "status": 410,
+  "reasonCode": "LINK_USED",
+  "message": "Este enlace ya se usó para agendar una cita.",
+  "data": null
+}
 ```
 
 `LINK_REVOKED` (anulado). *El endpoint de revocación aún no está implementado; este ejemplo se
 obtuvo marcando la sesión `REVOKED` directamente en la base.*
 
 ```json
-{ "reasonCode": "LINK_REVOKED", "message": "Este enlace fue anulado. Pide uno nuevo por WhatsApp." }
+{
+  "status": 410,
+  "reasonCode": "LINK_REVOKED",
+  "message": "Este enlace fue anulado. Pide uno nuevo por WhatsApp.",
+  "data": null
+}
 ```
 
 No aplica: 201, 204, 409, 422.
@@ -367,13 +484,23 @@ cupos; el apartado aparece marcado):
 ### 401 Unauthorized — `MISSING_TOKEN`
 
 ```json
-{ "reasonCode": "MISSING_TOKEN", "message": "Falta el token del enlace de agendamiento." }
+{
+  "status": 401,
+  "reasonCode": "MISSING_TOKEN",
+  "message": "Falta el token del enlace de agendamiento.",
+  "data": null
+}
 ```
 
 ### 404 Not Found — `LINK_NOT_FOUND`
 
 ```json
-{ "reasonCode": "LINK_NOT_FOUND", "message": "El enlace de agendamiento no existe." }
+{
+  "status": 404,
+  "reasonCode": "LINK_NOT_FOUND",
+  "message": "El enlace de agendamiento no existe.",
+  "data": null
+}
 ```
 
 ### 410 Gone — `LINK_EXPIRED` / `LINK_USED` / `LINK_REVOKED`
@@ -381,7 +508,12 @@ cupos; el apartado aparece marcado):
 Mismos cuerpos que en `GET /v1/public/booking`. Ejemplo capturado:
 
 ```json
-{ "reasonCode": "LINK_EXPIRED", "message": "El enlace venció. Pide uno nuevo por WhatsApp." }
+{
+  "status": 410,
+  "reasonCode": "LINK_EXPIRED",
+  "message": "El enlace venció. Pide uno nuevo por WhatsApp.",
+  "data": null
+}
 ```
 
 ### 422 Unprocessable Entity
@@ -389,22 +521,41 @@ Mismos cuerpos que en `GET /v1/public/booking`. Ejemplo capturado:
 `INVALID_RANGE` — `?from=2026-11-30&to=2026-11-29`:
 
 ```json
-{ "reasonCode": "INVALID_RANGE", "message": "La fecha final debe ser igual o posterior a la inicial." }
+{
+  "status": 422,
+  "reasonCode": "INVALID_RANGE",
+  "message": "La fecha final debe ser igual o posterior a la inicial.",
+  "data": null
+}
 ```
 
 `RANGE_TOO_LARGE` — `?from=2026-11-30&to=2026-12-14` (15 días):
 
 ```json
-{ "reasonCode": "RANGE_TOO_LARGE", "message": "Solo se pueden consultar hasta 14 días a la vez." }
+{
+  "status": 422,
+  "reasonCode": "RANGE_TOO_LARGE",
+  "message": "Solo se pueden consultar hasta 14 días a la vez.",
+  "data": null
+}
 ```
 
-Validación (sin `reasonCode`) — `?from=2026-13-01`:
+`VALIDATION_ERROR` — `?from=2026-13-01`:
 
 ```json
 {
-  "detail": [
-    { "type": "date_from_datetime_parsing", "loc": ["query", "from"], "msg": "Input should be a valid date or datetime, month value is outside expected range of 1-12", "input": "2026-13-01", "ctx": { "error": "month value is outside expected range of 1-12" } }
-  ]
+  "status": 422,
+  "reasonCode": "VALIDATION_ERROR",
+  "message": "Algunos datos de la solicitud no son válidos.",
+  "data": {
+    "errors": [
+      {
+        "field": "query.from",
+        "type": "date_from_datetime_parsing",
+        "message": "Input should be a valid date or datetime, month value is outside expected range of 1-12"
+      }
+    ]
+  }
 }
 ```
 
@@ -443,7 +594,7 @@ está tomado (409), **conserva el anterior**. Repetir el hold del mismo cupo fun
   "professionalId": 1,
   "start": "2026-11-30T08:00:00-05:00",
   "end": "2026-11-30T08:20:00-05:00",
-  "holdExpiresAt": "2026-11-27T20:21:42.661594Z",
+  "holdExpiresAt": "2026-11-27T20:45:15.631710Z",
   "holdRemainingSeconds": 300
 }
 ```
@@ -454,13 +605,23 @@ está tomado (409), **conserva el anterior**. Repetir el hold del mismo cupo fun
 ### 401 Unauthorized — `MISSING_TOKEN`
 
 ```json
-{ "reasonCode": "MISSING_TOKEN", "message": "Falta el token del enlace de agendamiento." }
+{
+  "status": 401,
+  "reasonCode": "MISSING_TOKEN",
+  "message": "Falta el token del enlace de agendamiento.",
+  "data": null
+}
 ```
 
 ### 404 Not Found — `LINK_NOT_FOUND`
 
 ```json
-{ "reasonCode": "LINK_NOT_FOUND", "message": "El enlace de agendamiento no existe." }
+{
+  "status": 404,
+  "reasonCode": "LINK_NOT_FOUND",
+  "message": "El enlace de agendamiento no existe.",
+  "data": null
+}
 ```
 
 ### 409 Conflict — `SLOT_TAKEN`
@@ -469,13 +630,23 @@ Otra sesión tiene ese cupo (cita confirmada o hold vigente), o la agenda extern
 profesional lo tiene ocupado. Ejemplo: un segundo paciente pidiendo el cupo del 201 anterior.
 
 ```json
-{ "reasonCode": "SLOT_TAKEN", "message": "Ese horario acaba de ser tomado. Elige otro, por favor." }
+{
+  "status": 409,
+  "reasonCode": "SLOT_TAKEN",
+  "message": "Ese horario acaba de ser tomado. Elige otro, por favor.",
+  "data": null
+}
 ```
 
 ### 410 Gone — `LINK_EXPIRED` / `LINK_USED` / `LINK_REVOKED`
 
 ```json
-{ "reasonCode": "LINK_EXPIRED", "message": "El enlace venció. Pide uno nuevo por WhatsApp." }
+{
+  "status": 410,
+  "reasonCode": "LINK_EXPIRED",
+  "message": "El enlace venció. Pide uno nuevo por WhatsApp.",
+  "data": null
+}
 ```
 
 ### 422 Unprocessable Entity
@@ -485,23 +656,46 @@ grilla de 20 min). También aplica a profesional inexistente, inactivo o que no 
 del link, y a horas fuera del horario.
 
 ```json
-{ "reasonCode": "SLOT_NOT_IN_SCHEDULE", "message": "Ese horario no existe en la agenda del profesional. Elige uno de la lista." }
+{
+  "status": 422,
+  "reasonCode": "SLOT_NOT_IN_SCHEDULE",
+  "message": "Ese horario no existe en la agenda del profesional. Elige uno de la lista.",
+  "data": null
+}
 ```
 
 `SLOT_IN_PAST` — `"start": "2026-11-23T08:00:00-05:00"` (lunes anterior):
 
 ```json
-{ "reasonCode": "SLOT_IN_PAST", "message": "Ese horario ya pasó. Elige uno más adelante." }
+{
+  "status": 422,
+  "reasonCode": "SLOT_IN_PAST",
+  "message": "Ese horario ya pasó. Elige uno más adelante.",
+  "data": null
+}
 ```
 
-Validación (sin `reasonCode`) — `{"start": "2026-11-30T08:00:00"}` (sin `professionalId` y sin offset):
+`VALIDATION_ERROR` — `{"start": "2026-11-30T08:00:00"}` (sin `professionalId` y sin offset):
 
 ```json
 {
-  "detail": [
-    { "type": "missing", "loc": ["body", "professionalId"], "msg": "Field required", "input": { "start": "2026-11-30T08:00:00" } },
-    { "type": "timezone_aware", "loc": ["body", "start"], "msg": "Input should have timezone info", "input": "2026-11-30T08:00:00" }
-  ]
+  "status": 422,
+  "reasonCode": "VALIDATION_ERROR",
+  "message": "Algunos datos de la solicitud no son válidos.",
+  "data": {
+    "errors": [
+      {
+        "field": "body.professionalId",
+        "type": "missing",
+        "message": "Field required"
+      },
+      {
+        "field": "body.start",
+        "type": "timezone_aware",
+        "message": "Input should have timezone info"
+      }
+    ]
+  }
 }
 ```
 
@@ -527,13 +721,23 @@ Sin cuerpo. Header: `Cache-Control: no-store`.
 ### 401 Unauthorized — `MISSING_TOKEN`
 
 ```json
-{ "reasonCode": "MISSING_TOKEN", "message": "Falta el token del enlace de agendamiento." }
+{
+  "status": 401,
+  "reasonCode": "MISSING_TOKEN",
+  "message": "Falta el token del enlace de agendamiento.",
+  "data": null
+}
 ```
 
 ### 404 Not Found — `LINK_NOT_FOUND`
 
 ```json
-{ "reasonCode": "LINK_NOT_FOUND", "message": "El enlace de agendamiento no existe." }
+{
+  "status": 404,
+  "reasonCode": "LINK_NOT_FOUND",
+  "message": "El enlace de agendamiento no existe.",
+  "data": null
+}
 ```
 
 ### 410 Gone — `LINK_EXPIRED` / `LINK_USED` / `LINK_REVOKED`
@@ -541,7 +745,12 @@ Sin cuerpo. Header: `Cache-Control: no-store`.
 Con el link vencido, el hold ya quedó liberado (`EXPIRED`) por la propia expiración.
 
 ```json
-{ "reasonCode": "LINK_EXPIRED", "message": "El enlace venció. Pide uno nuevo por WhatsApp." }
+{
+  "status": 410,
+  "reasonCode": "LINK_EXPIRED",
+  "message": "El enlace venció. Pide uno nuevo por WhatsApp.",
+  "data": null
+}
 ```
 
 No aplica: 200, 201, 409, 422.
@@ -570,7 +779,7 @@ usado. Con otra key después de confirmar, responde `410 LINK_USED`.
 
 ```json
 {
-  "appointmentId": "86281543-d190-4972-925c-5fe3a4241e4c",
+  "appointmentId": "0e8c6028-a106-4818-8589-b3edecdc5b7d",
   "status": "CONFIRMED",
   "start": "2026-11-30T08:00:00-05:00",
   "end": "2026-11-30T08:20:00-05:00",
@@ -586,13 +795,23 @@ Repetida con la **misma** `Idempotency-Key`: 200 con **el mismo cuerpo, byte a b
 ### 401 Unauthorized — `MISSING_TOKEN`
 
 ```json
-{ "reasonCode": "MISSING_TOKEN", "message": "Falta el token del enlace de agendamiento." }
+{
+  "status": 401,
+  "reasonCode": "MISSING_TOKEN",
+  "message": "Falta el token del enlace de agendamiento.",
+  "data": null
+}
 ```
 
 ### 404 Not Found — `LINK_NOT_FOUND`
 
 ```json
-{ "reasonCode": "LINK_NOT_FOUND", "message": "El enlace de agendamiento no existe." }
+{
+  "status": 404,
+  "reasonCode": "LINK_NOT_FOUND",
+  "message": "El enlace de agendamiento no existe.",
+  "data": null
+}
 ```
 
 ### 409 Conflict — `NO_ACTIVE_HOLD`
@@ -601,7 +820,12 @@ La sesión no tiene cupo apartado, o el apartado venció (en ese caso la API lo 
 el link sigue activo y se puede hacer hold de nuevo).
 
 ```json
-{ "reasonCode": "NO_ACTIVE_HOLD", "message": "No tienes un horario apartado o el apartado venció. Elige un horario de nuevo." }
+{
+  "status": 409,
+  "reasonCode": "NO_ACTIVE_HOLD",
+  "message": "No tienes un horario apartado o el apartado venció. Elige un horario de nuevo.",
+  "data": null
+}
 ```
 
 ### 410 Gone
@@ -609,13 +833,23 @@ el link sigue activo y se puede hacer hold de nuevo).
 `LINK_USED` — confirmar de nuevo con **otra** `Idempotency-Key` después de una confirmación:
 
 ```json
-{ "reasonCode": "LINK_USED", "message": "Este enlace ya se usó para agendar una cita." }
+{
+  "status": 410,
+  "reasonCode": "LINK_USED",
+  "message": "Este enlace ya se usó para agendar una cita.",
+  "data": null
+}
 ```
 
 `LINK_EXPIRED`:
 
 ```json
-{ "reasonCode": "LINK_EXPIRED", "message": "El enlace venció. Pide uno nuevo por WhatsApp." }
+{
+  "status": 410,
+  "reasonCode": "LINK_EXPIRED",
+  "message": "El enlace venció. Pide uno nuevo por WhatsApp.",
+  "data": null
+}
 ```
 
 (`LINK_REVOKED`: mismo cuerpo que en `GET /v1/public/booking`.)
@@ -625,13 +859,23 @@ el link sigue activo y se puede hacer hold de nuevo).
 `MISSING_IDEMPOTENCY_KEY` — sin el header:
 
 ```json
-{ "reasonCode": "MISSING_IDEMPOTENCY_KEY", "message": "Falta el header Idempotency-Key para confirmar." }
+{
+  "status": 422,
+  "reasonCode": "MISSING_IDEMPOTENCY_KEY",
+  "message": "Falta el header Idempotency-Key para confirmar.",
+  "data": null
+}
 ```
 
 `IDEMPOTENCY_KEY_REUSED` — otra sesión usa una key que ya usó una sesión anterior:
 
 ```json
-{ "reasonCode": "IDEMPOTENCY_KEY_REUSED", "message": "Esa Idempotency-Key ya se usó en otra solicitud." }
+{
+  "status": 422,
+  "reasonCode": "IDEMPOTENCY_KEY_REUSED",
+  "message": "Esa Idempotency-Key ya se usó en otra solicitud.",
+  "data": null
+}
 ```
 
 No aplica: 201, 204.
