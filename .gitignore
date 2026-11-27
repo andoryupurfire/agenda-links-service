@@ -1,5 +1,8 @@
 .venv/
+# Secretos locales: .env y variantes (.env.local, .env.render, ...). Solo el ejemplo va al repo.
 .env
+.env.*
+!.env.example
 __pycache__/
 *.pyc
 .pytest_cache/

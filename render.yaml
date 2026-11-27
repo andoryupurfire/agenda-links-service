@@ -1,0 +1,57 @@
+# Blueprint de Render: API (web service gratis) + PostgreSQL 16 gratis, ambos en Virginia.
+# Pasos en el dashboard: ver DEPLOY.md.
+#
+# Aquí NO hay secretos:
+#   - INTERNAL_API_KEY la genera Render (generateValue).
+#   - DATABASE_URL la inyecta Render desde la base (fromDatabase).
+#   - FRONTEND_BASE_URL y CORS_ORIGINS se piden en el dashboard al crear el Blueprint (sync: false).
+#
+# Python 3.12: lo fija el archivo .python-version (Render usa por defecto 3.14).
+# uv: Render lo instala solo porque existe uv.lock.
+
+services:
+  - type: web
+    name: agenda-links-service
+    runtime: python
+    plan: free
+    region: virginia
+    branch: main
+    buildCommand: uv sync --frozen --no-dev
+    # Migraciones → seed (si SEED_DEMO=true) → uvicorn en 0.0.0.0:$PORT. Ver scripts/start.py.
+    startCommand: .venv/bin/python -m scripts.start
+    healthCheckPath: /health
+    envVars:
+      - key: DATABASE_URL
+        fromDatabase:
+          name: agenda-db
+          property: connectionString
+      # demo: /docs visible y links de 2 min. Para producción: prod (ver DEPLOY.md).
+      - key: ENV
+        value: demo
+      - key: INTERNAL_API_KEY
+        generateValue: true
+      - key: FRONTEND_BASE_URL
+        sync: false
+      - key: CORS_ORIGINS
+        sync: false
+      - key: ALLOWED_TTL_MINUTES
+        value: "2,15,30"
+      - key: HOLD_TTL_MINUTES
+        value: "5"
+      - key: SEED_DEMO
+        value: "true"
+      # Pool pequeño: la Postgres gratis admite pocas conexiones.
+      - key: DB_POOL_SIZE
+        value: "3"
+      - key: DB_MAX_OVERFLOW
+        value: "2"
+
+databases:
+  - name: agenda-db
+    plan: free
+    region: virginia
+    postgresMajorVersion: "16"
+    databaseName: agenda
+    user: agenda
+    # Sin ipAllowList: se permite la conexión externa (con SSL) desde cualquier IP.
+    # Recomendado: restringirla a tu IP en el dashboard (DEPLOY.md, paso 7).

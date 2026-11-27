@@ -4,7 +4,7 @@ Hace lo mismo que Kapso, para probar o hacer demos sin pasar por WhatsApp.
 
 Uso:
     uv run python scripts/crear_link.py
-    uv run python scripts/crear_link.py --ttl 2 --ref demo-cliente     # 2 min: solo APP_ENV=demo
+    uv run python scripts/crear_link.py --ttl 2 --ref demo-cliente     # 2 min: solo ENV=demo
     uv run python scripts/crear_link.py --base-url https://api-demo.example.com
 
 La API key sale, en este orden, de --api-key, de la variable INTERNAL_API_KEY o del archivo

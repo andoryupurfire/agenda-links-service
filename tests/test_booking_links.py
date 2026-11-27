@@ -86,7 +86,7 @@ async def test_ttl_no_numerico_o_no_positivo(api: AsyncClient, seeded: AsyncSess
 async def test_en_demo_se_permite_link_de_2_minutos(
     api: AsyncClient, seeded: AsyncSession, settings_override
 ) -> None:
-    settings_override(APP_ENV="demo")
+    settings_override(ENV="demo")
     _, data = await create_link(api, ttlMinutes=2)
     expires = datetime.fromisoformat(data["expiresAt"])
     assert timedelta(minutes=1) < expires - datetime.now(UTC) <= timedelta(minutes=2, seconds=5)
@@ -95,7 +95,7 @@ async def test_en_demo_se_permite_link_de_2_minutos(
 async def test_en_demo_sigue_rechazando_ttl_no_listado(
     api: AsyncClient, seeded: AsyncSession, settings_override
 ) -> None:
-    settings_override(APP_ENV="demo")
+    settings_override(ENV="demo")
     resp = await api.post(
         "/v1/booking-links", headers=API_KEY, json={"cupsCode": CUPS, "ttlMinutes": 5}
     )
@@ -106,7 +106,7 @@ async def test_en_demo_sigue_rechazando_ttl_no_listado(
 async def test_sin_ttl_usa_link_ttl_minutes(
     api: AsyncClient, seeded: AsyncSession, settings_override
 ) -> None:
-    settings_override(APP_ENV="demo", LINK_TTL_MINUTES=2)
+    settings_override(ENV="demo", LINK_TTL_MINUTES=2)
     _, data = await create_link(api)
     expires = datetime.fromisoformat(data["expiresAt"])
     assert expires - datetime.now(UTC) <= timedelta(minutes=2, seconds=5)

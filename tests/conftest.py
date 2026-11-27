@@ -90,7 +90,7 @@ async def db(db_engine: AsyncEngine) -> AsyncIterator[AsyncSession]:
 def make_test_settings(**overrides: object) -> Settings:
     """Configuración fija para los tests: no lee el .env de quien los corre."""
     values = {
-        "APP_ENV": "production",
+        "ENV": "prod",
         "FRONTEND_BASE_URL": "http://localhost:5173",
         "INTERNAL_API_KEY": "test-key",
         "DATABASE_URL": TEST_DATABASE_URL,
@@ -106,7 +106,7 @@ def _default_test_settings() -> Settings:
 
 @pytest.fixture
 def settings_override() -> Iterator[Callable[..., Settings]]:
-    """settings_override(APP_ENV="demo") cambia la config que ve la app en este test."""
+    """settings_override(ENV="demo") cambia la config que ve la app en este test."""
 
     def _apply(**overrides: object) -> Settings:
         settings = make_test_settings(**overrides)

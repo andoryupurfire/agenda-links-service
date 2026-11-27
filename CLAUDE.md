@@ -67,7 +67,7 @@ pytest + pytest-asyncio + httpx.AsyncClient, ruff. Docker Compose para desarroll
 ```
 app/
   main.py            # crea la app, CORS, routers, lifespan (arranca el barrido)
-  config.py          # Settings (APP_ENV, ALLOWED_TTL_MINUTES, LINK_TTL_MINUTES, HOLD_TTL_MINUTES, FRONTEND_BASE_URL, INTERNAL_API_KEY, DATABASE_URL, CORS_ORIGINS)
+  config.py          # Settings (ENV, ALLOWED_TTL_MINUTES, LINK_TTL_MINUTES, HOLD_TTL_MINUTES, FRONTEND_BASE_URL, INTERNAL_API_KEY, DATABASE_URL, CORS_ORIGINS, SEED_DEMO, DB_POOL_SIZE, DB_MAX_OVERFLOW)
   db.py              # engine y sesión async
   models.py          # SQLAlchemy
   schemas.py         # Pydantic (entrada/salida)
@@ -81,14 +81,20 @@ app/
   jobs/sweeper.py    # marca vencidos y encola notificaciones
 migrations/          # Alembic
 scripts/crear_link.py  # crea un link como lo haría Kapso e imprime la URL (solo stdlib)
+scripts/seed.py      # python -m scripts.seed
+scripts/start.py     # arranque en Render: migraciones → seed si SEED_DEMO → uvicorn 0.0.0.0:$PORT
+render.yaml          # Blueprint de Render (web + Postgres 16 gratis, Virginia); pasos en DEPLOY.md
 tests/
 ```
 
-## Vigencia de los links (APP_ENV)
-- `APP_ENV=production` (por defecto): `ALLOWED_TTL_MINUTES` = `[15, 30]` (RN-11). La config
-  rechaza al arrancar cualquier otro valor en producción.
-- `APP_ENV=demo`: `[2, 15, 30]`; el link de 2 min sirve para mostrar el 410 en vivo.
+## Entornos (ENV)
+- `ENV=prod` (por defecto): `ALLOWED_TTL_MINUTES` = `[15, 30]` (RN-11); la config rechaza al
+  arrancar cualquier otro valor. `/docs`, `/redoc` y `/openapi.json` apagados.
+- `ENV=demo`: `[2, 15, 30]` (el link de 2 min sirve para mostrar el 410 en vivo) y `/docs` visible.
 - `ttlMinutes` fuera de la lista → 422 `TTL_NOT_ALLOWED`.
+- `DATABASE_URL` se normaliza a `postgresql+asyncpg://`; `sslmode` se traduce a `ssl` de asyncpg
+  y los hosts `*.render.com` usan `ssl=require`.
+- `/health` hace `SELECT 1`: 200 si la base responde, 503 si no.
 
 ## Comandos
 - Levantar BD: `docker compose up -d db`
@@ -98,6 +104,7 @@ tests/
 - Lint/format: `ruff check . --fix && ruff format .`
 - Datos semilla de la demo (idempotente): `uv run python -m scripts.seed`
 - Crear un link de prueba: `uv run python scripts/crear_link.py [--ttl 2] [--ref demo]`
+- Arranque como en Render: `uv run python -m scripts.start` (usa `PORT`, por defecto 8000)
 
 ## Cómo trabajar en este repo
 - Antes de cambiar lógica de reservas, escribe o actualiza el test primero.
