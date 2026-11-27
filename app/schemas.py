@@ -36,6 +36,21 @@ class PublicSite(CamelModel):
     address: str | None
 
 
+class PublicSlot(CamelModel):
+    start: datetime
+    end: datetime
+    professional_id: int
+    professional_name: str
+    site_name: str
+    held_by_me: bool = Field(description="El cupo lo tiene apartado esta misma sesión")
+
+
+class PublicSlots(CamelModel):
+    timezone: str
+    duration_minutes: int
+    slots: list[PublicSlot]
+
+
 class PublicBooking(CamelModel):
     """Lo mínimo para el frontend (Ley 1581): sin ids internos ni datos del paciente."""
 

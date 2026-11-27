@@ -70,7 +70,15 @@ async def create_session(
     return CreatedSession(token=token, session_id=row.id, expires_at=row.expires_at)
 
 
-async def get_public_view(db: AsyncSession, token_hash: bytes) -> PublicView:
+@dataclass(frozen=True)
+class ActiveSession:
+    session: BookingSession
+    remaining_seconds: int
+
+
+async def require_active_session(db: AsyncSession, token_hash: bytes) -> ActiveSession:
+    """Valida el link en cada request (status ACTIVE y expires_at > now() de la BD).
+    404 si no existe; 410 si venció, se usó o se revocó."""
     row = (
         await db.execute(
             select(
@@ -89,7 +97,12 @@ async def get_public_view(db: AsyncSession, token_hash: bytes) -> PublicView:
         raise ApiError(410, *GONE["EXPIRED"])
     if session.status != "ACTIVE":
         raise ApiError(410, *GONE[session.status])
+    return ActiveSession(session=session, remaining_seconds=max(0, math.floor(row.remaining)))
 
+
+async def get_public_view(db: AsyncSession, token_hash: bytes) -> PublicView:
+    active = await require_active_session(db, token_hash)
+    session = active.session
     service = await db.get_one(Service, session.service_id)
     sites = (
         await db.scalars(
@@ -105,7 +118,7 @@ async def get_public_view(db: AsyncSession, token_hash: bytes) -> PublicView:
         service=service,
         sites=list(sites),
         expires_at=session.expires_at,
-        remaining_seconds=max(0, math.floor(row.remaining)),
+        remaining_seconds=active.remaining_seconds,
     )
 
 
