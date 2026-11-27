@@ -7,6 +7,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.config import Settings, get_settings
 from app.db import get_session
+from app.errors import ApiError
 from app.schemas import BookingLinkCreated, CreateBookingLinkRequest
 from app.security import require_api_key
 from app.services import booking
@@ -22,11 +23,15 @@ async def create_booking_link(
     db: Annotated[AsyncSession, Depends(get_session)],
     settings: Annotated[Settings, Depends(get_settings)],
 ) -> BookingLinkCreated:
+    ttl = body.ttl_minutes or settings.LINK_TTL_MINUTES
+    if ttl not in settings.ALLOWED_TTL_MINUTES:
+        *rest, last = [str(m) for m in settings.ALLOWED_TTL_MINUTES]
+        allowed = f"{', '.join(rest)} o {last}" if rest else last
+        raise ApiError(
+            422, "TTL_NOT_ALLOWED", f"La vigencia del enlace debe ser de {allowed} minutos."
+        )
     created = await booking.create_session(
-        db,
-        cups_code=body.cups_code,
-        external_ref=body.external_ref,
-        ttl_minutes=body.ttl_minutes or settings.LINK_TTL_MINUTES,
+        db, cups_code=body.cups_code, external_ref=body.external_ref, ttl_minutes=ttl
     )
     base = str(settings.FRONTEND_BASE_URL).rstrip("/")
     return BookingLinkCreated(

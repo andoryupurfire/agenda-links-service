@@ -67,7 +67,7 @@ pytest + pytest-asyncio + httpx.AsyncClient, ruff. Docker Compose para desarroll
 ```
 app/
   main.py            # crea la app, CORS, routers, lifespan (arranca el barrido)
-  config.py          # Settings (LINK_TTL_MINUTES, HOLD_TTL_MINUTES, FRONTEND_BASE_URL, INTERNAL_API_KEY, DATABASE_URL, CORS_ORIGINS)
+  config.py          # Settings (APP_ENV, ALLOWED_TTL_MINUTES, LINK_TTL_MINUTES, HOLD_TTL_MINUTES, FRONTEND_BASE_URL, INTERNAL_API_KEY, DATABASE_URL, CORS_ORIGINS)
   db.py              # engine y sesión async
   models.py          # SQLAlchemy
   schemas.py         # Pydantic (entrada/salida)
@@ -80,8 +80,15 @@ app/
   agenda/google.py   # implementación Google Calendar (freeBusy, events.insert)
   jobs/sweeper.py    # marca vencidos y encola notificaciones
 migrations/          # Alembic
+scripts/crear_link.py  # crea un link como lo haría Kapso e imprime la URL (solo stdlib)
 tests/
 ```
+
+## Vigencia de los links (APP_ENV)
+- `APP_ENV=production` (por defecto): `ALLOWED_TTL_MINUTES` = `[15, 30]` (RN-11). La config
+  rechaza al arrancar cualquier otro valor en producción.
+- `APP_ENV=demo`: `[2, 15, 30]`; el link de 2 min sirve para mostrar el 410 en vivo.
+- `ttlMinutes` fuera de la lista → 422 `TTL_NOT_ALLOWED`.
 
 ## Comandos
 - Levantar BD: `docker compose up -d db`
@@ -89,6 +96,7 @@ tests/
 - Servidor: `uvicorn app.main:app --reload`
 - Tests: `pytest -q`
 - Lint/format: `ruff check . --fix && ruff format .`
+- Crear un link de prueba: `uv run python scripts/crear_link.py [--ttl 2] [--ref demo]`
 
 ## Cómo trabajar en este repo
 - Antes de cambiar lógica de reservas, escribe o actualiza el test primero.

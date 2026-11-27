@@ -65,11 +65,51 @@ async def test_crear_link_de_30_minutos(api: AsyncClient, seeded: AsyncSession) 
     assert timedelta(minutes=29) < expires - datetime.now(UTC) <= timedelta(minutes=30, seconds=5)
 
 
-async def test_ttl_distinto_de_15_o_30_es_rechazado(api: AsyncClient, seeded: AsyncSession) -> None:
+@pytest.mark.parametrize("ttl", [2, 20, 45])
+async def test_en_produccion_solo_15_o_30(api: AsyncClient, seeded: AsyncSession, ttl: int) -> None:
     resp = await api.post(
-        "/v1/booking-links", headers=API_KEY, json={"cupsCode": CUPS, "ttlMinutes": 20}
+        "/v1/booking-links", headers=API_KEY, json={"cupsCode": CUPS, "ttlMinutes": ttl}
     )
     assert resp.status_code == 422
+    assert resp.json()["reasonCode"] == "TTL_NOT_ALLOWED"
+    assert resp.json()["message"] == "La vigencia del enlace debe ser de 15 o 30 minutos."
+
+
+@pytest.mark.parametrize("ttl", [0, -5, "quince"])
+async def test_ttl_no_numerico_o_no_positivo(api: AsyncClient, seeded: AsyncSession, ttl) -> None:
+    resp = await api.post(
+        "/v1/booking-links", headers=API_KEY, json={"cupsCode": CUPS, "ttlMinutes": ttl}
+    )
+    assert resp.status_code == 422
+
+
+async def test_en_demo_se_permite_link_de_2_minutos(
+    api: AsyncClient, seeded: AsyncSession, settings_override
+) -> None:
+    settings_override(APP_ENV="demo")
+    _, data = await create_link(api, ttlMinutes=2)
+    expires = datetime.fromisoformat(data["expiresAt"])
+    assert timedelta(minutes=1) < expires - datetime.now(UTC) <= timedelta(minutes=2, seconds=5)
+
+
+async def test_en_demo_sigue_rechazando_ttl_no_listado(
+    api: AsyncClient, seeded: AsyncSession, settings_override
+) -> None:
+    settings_override(APP_ENV="demo")
+    resp = await api.post(
+        "/v1/booking-links", headers=API_KEY, json={"cupsCode": CUPS, "ttlMinutes": 5}
+    )
+    assert resp.status_code == 422
+    assert resp.json()["message"] == "La vigencia del enlace debe ser de 2, 15 o 30 minutos."
+
+
+async def test_sin_ttl_usa_link_ttl_minutes(
+    api: AsyncClient, seeded: AsyncSession, settings_override
+) -> None:
+    settings_override(APP_ENV="demo", LINK_TTL_MINUTES=2)
+    _, data = await create_link(api)
+    expires = datetime.fromisoformat(data["expiresAt"])
+    assert expires - datetime.now(UTC) <= timedelta(minutes=2, seconds=5)
 
 
 @pytest.mark.parametrize("headers", [{}, {"X-API-Key": "otra"}], ids=["sin-key", "key-mala"])

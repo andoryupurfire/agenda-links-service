@@ -15,8 +15,11 @@ class CreateBookingLinkRequest(CamelModel):
     external_ref: str | None = Field(
         default=None, max_length=200, description="Referencia opaca de Kapso; nunca la cédula"
     )
-    ttl_minutes: Literal[15, 30] | None = Field(
-        default=None, description="Vigencia del link; por defecto LINK_TTL_MINUTES"
+    ttl_minutes: int | None = Field(
+        default=None,
+        gt=0,
+        le=24 * 60,
+        description="Vigencia del link: uno de ALLOWED_TTL_MINUTES; por defecto LINK_TTL_MINUTES",
     )
 
 
